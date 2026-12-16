@@ -25,6 +25,10 @@ strict = true
 show_error_codes = true
 warn_unused_ignores = true
 
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--cov=src/onelease --cov-report=term-missing -q"
+
 [[tool.mypy.overrides]]
 module = ["some_untyped_lib.*"]
 ignore_missing_imports = true
