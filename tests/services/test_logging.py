@@ -7,7 +7,8 @@ from onelease.config import mask
 from onelease.errors import SourceError
 from onelease.services.pipeline import Pipeline
 from onelease.sources.jsonl import JsonlSource
-from tests.services.test_pipeline import ROW, FakeSource
+from tests.conftest import FakeSource
+from tests.services.test_pipeline import ROW
 
 
 def test_invalid_rows_are_logged_as_warning(caplog: pytest.LogCaptureFixture) -> None:

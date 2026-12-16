@@ -16,16 +16,16 @@ class FakeSource:
 
 
 @pytest.fixture
-def row() -> dict[str, Any]:
+def source() -> dict[str, Any]:
     """Один коректний сирий запис."""
     return {"title": "Title 1", "company": "C1", "price": "1500", "city": "Київ"}
 
 
 @pytest.fixture
-def rows(row: dict[str, Any]) -> list[dict[str, Any]]:
+def rows(source: dict[str, Any]) -> list[dict[str, Any]]:
     """1 валідний, 1 дублікат, 1 битий, 1 без ціни."""
     return [
-        row,
+        source,
         {"title": "T1", "company": "C1", "price": "1500", "city": "Київ"},
         {"title": "", "company": "C2", "price": "900", "city": "Львів"},
         {"title": "T2", "company": "C2", "price": "за домовленістю", "city": "Львів"},
