@@ -1,17 +1,6 @@
-from collections.abc import Iterator
-from typing import Any
-
 from onelease.services.pipeline import Pipeline
 
-
-class FakeSource:
-    def __init__(self, rows: list[dict[str, Any]], name: str = "fake") -> None:
-        self.name = name
-        self._rows = rows
-
-    def read(self) -> Iterator[dict[str, Any]]:
-        yield from self._rows
-
+from ..conftest import FakeSource
 
 ROW = {"title": "Listing 1", "company": "Company 1", "price": "6000", "city": "Київ"}
 
