@@ -15,3 +15,7 @@ class ParseError(SourceError):
 
 class ConfigError(OneleaseError):
     """Некоректна конфігурація застосунку."""
+
+
+class StorageError(OneleaseError):
+    """Проблема зі сховищем: підключення, схема, транзакція."""
