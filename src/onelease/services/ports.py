@@ -1,6 +1,5 @@
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from typing import Any, Protocol
-from collections.abc import Iterable
 
 from onelease.domain.models import RentalListing
 

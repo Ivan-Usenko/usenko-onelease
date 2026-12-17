@@ -1,10 +1,8 @@
 from collections.abc import Iterable
-from typing import Any, cast
 from decimal import Decimal
 
 from sqlalchemy import func, select
 from sqlalchemy.dialects.sqlite import insert
-from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
 from onelease.domain.models import RentalListing
@@ -43,10 +41,15 @@ class SqlRentalListingRepository:
         return written
 
     def _flush(self, batch: list[dict[str, object]]) -> int:
-        stmt = insert(RentalListingRow).on_conflict_do_nothing(index_elements=["title", "company"])
-        result = cast("CursorResult[Any]", self._session.execute(stmt, batch))
-        self._session.commit()
-        return int(result.rowcount)
+        stmt = (
+            insert(RentalListingRow)
+            .on_conflict_do_nothing(index_elements=["title", "company"])
+            .returning(RentalListingRow.id)
+        )
+        result = self._session.execute(stmt, batch)
+        written = len(result.all())
+        self._session.flush()
+        return written
 
     def count(self) -> int:
         stmt = select(func.count()).select_from(RentalListingRow)
