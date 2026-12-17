@@ -10,6 +10,7 @@ repos:
     hooks:
       - id: mypy
         additional_dependencies: 
+          - httpx
           - sqlalchemy>=2.0
           - pydantic
           - pydantic-settings

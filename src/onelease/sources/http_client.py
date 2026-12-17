@@ -8,14 +8,19 @@
 
 from __future__ import annotations
 
+import random
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from onelease.errors import SourceError
 
 import httpx
+from pydantic import SecretStr
+
+from ..errors import SourceError
+
+DEFAULT_TIMEOUT = 10.0
 
 # Коди, після яких повтор має сенс: обмеження частоти й тимчасові збої
 # сервера. 501 Not Implemented сюди не входить — він не минає з часом.
@@ -26,28 +31,34 @@ RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 class RetryPolicy:
     """Скільки разів пробувати й скільки чекати між спробами.
 
-    Витримка росте експоненційно: base_delay, base_delay × factor,
-    base_delay × factor², … — але не більше за max_delay.
+    Витримка росте експоненційно: backoff_base, × 2, × 4, … — але не
+    більше за backoff_max. Поверх неї додається випадковий «розкид»
+    від 0 до jitter секунд, щоб клієнти, які впали одночасно, не
+    поверталися теж одночасно. У тестах jitter=0.0 робить витримку
+    передбачуваною.
     """
 
     attempts: int = 3
-    base_delay: float = 0.5
-    factor: float = 2.0
-    max_delay: float = 10.0
+    backoff_base: float = 0.5
+    backoff_max: float = 10.0
+    jitter: float = 0.1
 
     def __post_init__(self) -> None:
         if self.attempts < 1:
             raise ValueError("attempts must be at least 1")
-        if self.base_delay < 0:
-            raise ValueError("base_delay must not be negative")
-        if self.factor < 1:
-            raise ValueError("factor must be at least 1")
-        if self.max_delay < self.base_delay:
-            raise ValueError("max_delay must not be less than base_delay")
+        if self.backoff_base < 0:
+            raise ValueError("backoff_base must not be negative")
+        if self.backoff_max < self.backoff_base:
+            raise ValueError("backoff_max must not be less than backoff_base")
+        if self.jitter < 0:
+            raise ValueError("jitter must not be negative")
 
     def delay(self, attempt: int) -> float:
         """Витримка після спроби номер `attempt` (рахуючи з 1)."""
-        return min(self.base_delay * self.factor ** (attempt - 1), self.max_delay)
+        base: float = min(self.backoff_base * 2 ** (attempt - 1), self.backoff_max)
+        if self.jitter:
+            base += random.uniform(0, self.jitter)
+        return base
 
 
 def retry_after(response: httpx.Response) -> float | None:
@@ -72,8 +83,8 @@ def retry_after(response: httpx.Response) -> float | None:
     except (TypeError, ValueError):
         return None
     if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
-    seconds: float = (moment - datetime.now(timezone.utc)).total_seconds()
+        moment = moment.replace(tzinfo=UTC)
+    seconds: float = (moment - datetime.now(UTC)).total_seconds()
     return max(0.0, seconds)
 
 
@@ -115,3 +126,32 @@ def get_with_retries(
         sleep(retry_after(response) or policy.delay(attempt))
 
     raise SourceError(f"{url}: вичерпано {policy.attempts} спроб") from last_error
+
+
+def make_client(
+    base_url: str,
+    token: str | SecretStr | None = None,
+    timeout: float = DEFAULT_TIMEOUT,
+    transport: httpx.BaseTransport | None = None,
+) -> httpx.Client:
+    """Клієнт для API: базова адреса, таймаут і, якщо є, токен доступу.
+
+    Таймаут задано явно: без нього завислий сервер тримав би програму
+    без кінця, і повторні спроби так і не почалися б.
+    Параметр `transport` потрібен тестам: туди передають MockTransport.
+    """
+    headers = {"Accept": "application/json"}
+    secret = token.get_secret_value() if isinstance(token, SecretStr) else token
+    if secret:
+        headers["Authorization"] = f"Bearer {secret}"
+    return httpx.Client(base_url=base_url, headers=headers, timeout=timeout, transport=transport)
+
+
+def mask(token: str | SecretStr | None) -> str:
+    """Токен для журналу: лише останні чотири символи, решту приховано."""
+    secret = token.get_secret_value() if isinstance(token, SecretStr) else token
+    if not secret:
+        return "не задано"
+    if len(secret) <= 8:
+        return "****"
+    return f"****{secret[-4:]}"
