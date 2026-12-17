@@ -8,7 +8,9 @@ from .errors import OneleaseError, SourceError
 from .logging_setup import setup
 from .services.pipeline import Pipeline, PipelineStats
 from .services.ports import Source
+from .sources.api import ApiSource
 from .sources.csv_file import CsvSource
+from .sources.http_client import make_client, mask
 from .sources.jsonl import JsonlSource
 from .storage.db import make_engine, make_session_factory, session_scope
 from .storage.models import Base
@@ -31,6 +33,21 @@ def build_source(path: Path) -> Source:
     return factory(path)
 
 
+def build_sources(paths: list[Path], api_url: str | None, settings: Settings) -> list[Source]:
+    """Збирає джерела з файлів і, якщо задано адресу, з API.
+
+    Ключ --api-url перекриває адресу з .env і змінних середовища.
+    """
+    sources: list[Source] = [build_source(path) for path in paths]
+    base_url = api_url or settings.api_base_url
+    if base_url:
+        logger.info("джерело API: %s (токен %s)", base_url, mask(settings.api_token))
+        sources.append(ApiSource(make_client(base_url, settings.api_token)))
+    if not sources:
+        raise SourceError("не вказано жодного джерела: файл або --api-url")
+    return sources
+
+
 def run_with_storage(sources: list[Source], db_path: Path) -> PipelineStats:
     """Створює схему, якщо її немає, і пише потік оголошень у базу."""
     engine = make_engine(db_path)
@@ -42,7 +59,17 @@ def run_with_storage(sources: list[Source], db_path: Path) -> PipelineStats:
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="onelease")
-    parser.add_argument("paths", nargs="+", type=Path, help="файл із даними")
+    parser.add_argument(
+        "paths",
+        nargs="*",
+        type=Path,
+        help="файли з даними (необовʼязкові, якщо задано API)",
+    )
+    parser.add_argument(
+        "--api-url",
+        metavar="URL",
+        help="базова адреса API; перекриває значення з .env",
+    )
     parser.add_argument(
         "--db",
         type=Path,
@@ -60,7 +87,7 @@ def main() -> None:
     setup(args.log_level or settings.log_level)
 
     try:
-        sources = [build_source(p) for p in args.paths]
+        sources = build_sources(args.paths, args.api_url, settings)
         if args.db is None:
             stats = Pipeline(sources).run()
         else:
@@ -77,7 +104,7 @@ def main() -> None:
         print(f"   з {name}: {count}")
 
     if args.db is not None:
-        print(f"Записанов базі:    {stats.stored}")
+        print(f"Записано в базі:    {stats.stored}")
 
 
 if __name__ == "__main__":

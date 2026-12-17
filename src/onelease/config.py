@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     batch_size: int = 500
     api_token: str = ""
+    api_base_url: str | None = None
 
 
 def mask(secret: str) -> str:
