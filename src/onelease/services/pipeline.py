@@ -8,7 +8,7 @@ from pydantic import ValidationError
 
 from ..domain.models import RentalListing
 from ..domain.parse import to_rental_listing
-from .ports import Source
+from .ports import RentalListingRepository, Source
 from .schemas import RentalListingIn
 
 logger = logging.getLogger(__name__)
@@ -20,6 +20,7 @@ class PipelineStats:
     invalid: int = 0
     duplicates: int = 0
     kept: int = 0
+    stored: int = 0
     by_source: Counter[str] = field(default_factory=Counter)
     by_city: Counter[str] = field(default_factory=Counter)
 
@@ -28,9 +29,8 @@ class Pipeline:
     def __init__(self, sources: list[Source]) -> None:
         self._sources = sources
 
-    def run(self) -> PipelineStats:
-        stats = PipelineStats()
-        logger.info("start processing %d source(s)", len(self._sources))
+    def _stream(self, stats: PipelineStats) -> Iterator[RentalListing]:
+        """Ліниво віддає унікальні валідні оголошення й оновлює статистику."""
         seen: set[tuple[str, str]] = set()
         for source in self._sources:
             for listing in self._parse(source, stats):
@@ -41,13 +41,34 @@ class Pipeline:
                 stats.kept += 1
                 stats.by_source[source.name] += 1
                 stats.by_city[listing.city] += 1
+                yield listing
 
+    def run(self) -> PipelineStats:
+        stats = PipelineStats()
+        logger.info("start processing %d source(s)", len(self._sources))
+        for _ in self._stream(stats):
+            pass
+        self._log_summary(stats)
+        return stats
+
+    def run_into(self, repository: RentalListingRepository) -> PipelineStats:
+        """Веде потік оголошень одразу у сховище, не збираючи їх у список."""
+        stats = PipelineStats()
+        logger.info("start processing %d source(s) into storage", len(self._sources))
+        stats.stored = repository.add_many(self._stream(stats))
+        self._log_summary(stats)
+        return stats
+
+    @staticmethod
+    def _log_summary(stats: PipelineStats) -> None:
         logger.info(
-            "done: kept %d, invalid %d, duplicates %d", stats.kept, stats.invalid, stats.duplicates
+            "done: kept %d, invalid %d, duplicates %d",
+            stats.kept,
+            stats.invalid,
+            stats.duplicates,
         )
         if stats.invalid:
             logger.warning("skipped %d invalid rows", stats.invalid)
-        return stats
 
     @staticmethod
     def _parse(source: Source, stats: PipelineStats) -> Iterator[RentalListing]:

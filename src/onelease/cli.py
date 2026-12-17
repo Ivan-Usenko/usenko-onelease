@@ -6,10 +6,13 @@ from pathlib import Path
 from .config import Settings
 from .errors import OneleaseError, SourceError
 from .logging_setup import setup
-from .services.pipeline import Pipeline
+from .services.pipeline import Pipeline, PipelineStats
 from .services.ports import Source
 from .sources.csv_file import CsvSource
 from .sources.jsonl import JsonlSource
+from .storage.db import make_engine, make_session_factory, session_scope
+from .storage.models import Base
+from .storage.repository import SqlRentalListingRepository
 
 logger = logging.getLogger(__name__)
 
@@ -28,9 +31,24 @@ def build_source(path: Path) -> Source:
     return factory(path)
 
 
+def run_with_storage(sources: list[Source], db_path: Path) -> PipelineStats:
+    """Створює схему, якщо її немає, і пише потік оголошень у базу."""
+    engine = make_engine(db_path)
+    Base.metadata.create_all(engine)
+    factory = make_session_factory(engine)
+    with session_scope(factory) as session:
+        return Pipeline(sources).run_into(SqlRentalListingRepository(session))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="onelease")
     parser.add_argument("paths", nargs="+", type=Path, help="файл із даними")
+    parser.add_argument(
+        "--db",
+        type=Path,
+        metavar="PATH",
+        help="записувати результат у базу SQLite за цим шляхом",
+    )
     parser.add_argument(
         "--log-level",
         choices=["DEBUG", "INFO", "WARNING", "ERROR"],
@@ -43,7 +61,10 @@ def main() -> None:
 
     try:
         sources = [build_source(p) for p in args.paths]
-        stats = Pipeline(sources).run()
+        if args.db is None:
+            stats = Pipeline(sources).run()
+        else:
+            stats = run_with_storage(sources, args.db)
     except OneleaseError as exc:
         logger.error("%s", exc)
         raise SystemExit(1) from exc
@@ -54,6 +75,9 @@ def main() -> None:
     print(f"Залишилось:         {stats.kept}")
     for name, count in stats.by_source.items():
         print(f"   з {name}: {count}")
+
+    if args.db is not None:
+        print(f"Записанов базі:    {stats.stored}")
 
 
 if __name__ == "__main__":
