@@ -20,6 +20,10 @@
 
 Запуск:
     python scripts/fake_api.py --port 8099
+    python scripts/fake_api.py --port 8099 --total 2000 --latency 0.1
+
+Ключ --latency затримує кожну відповідь імітованого API (крім /stats і
+/reset): асинхронність видно лише там, де є що чекати.
 
 Жодних залежностей: усе зі стандартної бібліотеки. Сервер запускають в
 окремому вікні термінала й лишають працювати на весь час заняття.
@@ -41,6 +45,10 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8099
 DEFAULT_COUNT = 250
 DEFAULT_SLOW = 5.0
+DEFAULT_LATENCY = 0.0
+# Черга очікування зʼєднань. У ThreadingHTTPServer за замовчуванням лише 5:
+# для дослідів із паралельністю сервер став би вузьким місцем.
+REQUEST_QUEUE_SIZE = 128
 DEFAULT_PER_PAGE = 100
 MAX_PER_PAGE = 1000
 
@@ -141,6 +149,12 @@ def build_listings(count: int = DEFAULT_COUNT) -> list[dict[str, Any]]:
 
     for index in range(count):
         title, level = titles[index % len(titles)]
+        # Пар «назва + компанія» лише 30 × 12 = 360. Далі записи
+        # розрізняє номер корпусу, тож набір будь-якого розміру
+        # лишається без дублікатів, а перші 360 записів — незмінні.
+        block = index // (len(titles) * len(COMPANIES))
+        if block:
+            title = f"{title}, корпус {block + 1}"
         company = COMPANIES[(index // len(titles)) % len(COMPANIES)]
         items.append(
             {
@@ -186,7 +200,6 @@ def _check_unique(items: list[dict[str, Any]]) -> None:
     """Пара «назва + компанія» має бути унікальною.
 
     Інакше конвеєр порахує дублікати, і числа в методичці розійдуться.
-    Пар усього 30 × 12 = 360, тож --count більше 360 дасть дублікати.
     """
     keys = {(item["title"], item["company"]) for item in items}
     if len(keys) != len(items):
@@ -263,6 +276,7 @@ class FakeApiHandler(BaseHTTPRequestHandler):
     listings: ClassVar[list[dict[str, Any]]] = []
     counters: ClassVar[Counters] = Counters()
     slow_seconds: ClassVar[float] = DEFAULT_SLOW
+    latency: ClassVar[float] = DEFAULT_LATENCY
     quiet: ClassVar[bool] = False
 
     #: чи зараховано це зʼєднання до лічильника
@@ -305,6 +319,11 @@ class FakeApiHandler(BaseHTTPRequestHandler):
         if path in SERVICE_PATHS:
             self._service(path)
             return
+
+        # Імітація мережі й повільного сервісу. Сервер багатопотоковий,
+        # тож пауза одного запиту не затримує інші.
+        if self.latency:
+            time.sleep(self.latency)
 
         if not self.counted:
             self.counted = True
@@ -438,7 +457,16 @@ def _positive(query: dict[str, list[str]], name: str, default: int) -> int | Non
 # ───────────────────────────────────────────────────────── запуск
 
 
-def make_server(host: str, port: int, count: int, slow: float, quiet: bool) -> ThreadingHTTPServer:
+class FakeServer(ThreadingHTTPServer):
+    """Багатопотоковий сервер із довшою чергою очікування зʼєднань."""
+
+    request_queue_size = REQUEST_QUEUE_SIZE
+    daemon_threads = True
+
+
+def make_server(
+    host: str, port: int, count: int, slow: float, quiet: bool, latency: float = DEFAULT_LATENCY
+) -> FakeServer:
     """Збирає сервер. Винесено окремо, щоб його можна було запустити з тесту."""
     listings = build_listings(count)
     counters = Counters()
@@ -450,10 +478,9 @@ def make_server(host: str, port: int, count: int, slow: float, quiet: bool) -> T
     Handler.counters = counters
     Handler.slow_seconds = slow
     Handler.quiet = quiet
+    Handler.latency = latency
 
-    server = ThreadingHTTPServer((host, port), Handler)
-    server.daemon_threads = True
-    return server
+    return FakeServer((host, port), Handler)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -468,10 +495,18 @@ def main(argv: list[str] | None = None) -> int:
         help=f"порт (усталено {DEFAULT_PORT}); " f"0 — обере система",
     )
     parser.add_argument(
+        "--total",
         "--count",
+        dest="total",
         type=int,
         default=DEFAULT_COUNT,
-        help=f"скільки оголошень у наборі " f"(усталено {DEFAULT_COUNT}, не більше 360)",
+        help=f"скільки оголошень у наборі " f"(усталено {DEFAULT_COUNT})",
+    )
+    parser.add_argument(
+        "--latency",
+        type=float,
+        default=DEFAULT_LATENCY,
+        help="затримка кожної відповіді в секундах " "(усталено 0)",
     )
     parser.add_argument(
         "--slow",
@@ -482,12 +517,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--quiet", action="store_true", help="не друкувати кожен запит")
     args = parser.parse_args(argv)
 
-    max_count = len(_titles()) * len(COMPANIES)
-    if not 1 <= args.count <= max_count:
-        parser.error(f"--count має бути від 1 до {max_count}")
+    if args.total < 1:
+        parser.error("--total має бути додатним")
+    if args.latency < 0:
+        parser.error("--latency не може бути відʼємною")
 
     try:
-        server = make_server(args.host, args.port, args.count, args.slow, args.quiet)
+        server = make_server(args.host, args.port, args.total, args.slow, args.quiet, args.latency)
     except OSError as exc:
         print(f"не вдалося зайняти {args.host}:{args.port} — {exc}", file=sys.stderr)
         print(
@@ -500,7 +536,8 @@ def main(argv: list[str] | None = None) -> int:
     bound = server.socket.getsockname()
     host, port = str(bound[0]), int(bound[1])
     print(f"Підставний API слухає http://{host}:{port}")
-    print(f"Оголошень у наборі: {args.count}")
+    print(f"Оголошень у наборі: {args.total}")
+    print(f"Затримка відповіді: {args.latency * 1000:g} мс")
     sys.stdout.flush()
 
     try:

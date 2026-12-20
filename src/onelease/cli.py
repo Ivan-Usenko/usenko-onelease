@@ -9,6 +9,8 @@ from .logging_setup import setup
 from .services.pipeline import Pipeline, PipelineStats
 from .services.ports import Source
 from .sources.api import ApiSource
+from .sources.async_api import AsyncApiSource
+from .sources.async_client import DEFAULT_CONCURRENCY, make_async_client
 from .sources.csv_file import CsvSource
 from .sources.http_client import make_client, mask
 from .sources.jsonl import JsonlSource
@@ -33,16 +35,28 @@ def build_source(path: Path) -> Source:
     return factory(path)
 
 
-def build_sources(paths: list[Path], api_url: str | None, settings: Settings) -> list[Source]:
+def _build_api_source(args: argparse.Namespace, base_url: str, token: str) -> Source:
+    """Один ключ --async-api вирішує, яке джерело збере композиційний корінь.
+
+    Більше ніде в коді про вибір між синхронним і асинхронним джерелом
+    знати не треба: обидва реалізують той самий протокол Source.
+    """
+    if args.async_api:
+        client = make_async_client(base_url, token, concurrency=args.concurrency)
+        return AsyncApiSource(client, concurrency=args.concurrency)
+    return ApiSource(make_client(base_url, token))
+
+
+def build_sources(args: argparse.Namespace, settings: Settings) -> list[Source]:
     """Збирає джерела з файлів і, якщо задано адресу, з API.
 
     Ключ --api-url перекриває адресу з .env і змінних середовища.
     """
-    sources: list[Source] = [build_source(path) for path in paths]
-    base_url = api_url or settings.api_base_url
+    sources: list[Source] = [build_source(path) for path in args.paths]
+    base_url = args.api_url or settings.api_base_url
     if base_url:
         logger.info("джерело API: %s (токен %s)", base_url, mask(settings.api_token))
-        sources.append(ApiSource(make_client(base_url, settings.api_token)))
+        sources.append(_build_api_source(args, base_url, settings.api_token))
     if not sources:
         raise SourceError("не вказано жодного джерела: файл або --api-url")
     return sources
@@ -57,6 +71,14 @@ def run_with_storage(sources: list[Source], db_path: Path) -> PipelineStats:
         return Pipeline(sources).run_into(SqlRentalListingRepository(session))
 
 
+def _positive_int(value: str) -> int:
+    """Тип для argparse: ціле число, більше за нуль."""
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("має бути цілим числом, більшим за 0")
+    return number
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="onelease")
     parser.add_argument(
@@ -69,6 +91,19 @@ def main() -> None:
         "--api-url",
         metavar="URL",
         help="базова адреса API; перекриває значення з .env",
+    )
+    parser.add_argument(
+        "--async-api",
+        action="store_true",
+        help="читати сторінки API паралельно (асинхронне джерело)",
+    )
+    parser.add_argument(
+        "--concurrency",
+        type=_positive_int,
+        default=DEFAULT_CONCURRENCY,
+        metavar="N",
+        help=f"скільки запитів одночасно з --async-api "
+        f"(за замовчуванням {DEFAULT_CONCURRENCY})",
     )
     parser.add_argument(
         "--db",
@@ -87,7 +122,7 @@ def main() -> None:
     setup(args.log_level or settings.log_level)
 
     try:
-        sources = build_sources(args.paths, args.api_url, settings)
+        sources = build_sources(args, settings)
         if args.db is None:
             stats = Pipeline(sources).run()
         else:
