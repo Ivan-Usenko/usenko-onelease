@@ -19,3 +19,11 @@ class ConfigError(OneleaseError):
 
 class StorageError(OneleaseError):
     """Проблема зі сховищем: підключення, схема, транзакція."""
+
+
+class DuplicateError(OneleaseError):
+    """Запис суперечить наявному стану: така пара «назва + компанія» вже є.
+
+    Навмисно не нащадок StorageError: сховище працює справно, конфліктує
+    сам запит. API перетворює цей виняток на 409, а StorageError — на 503.
+    """

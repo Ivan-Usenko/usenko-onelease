@@ -10,7 +10,15 @@ from onelease.errors import StorageError
 
 
 def make_engine(path: Path, echo: bool = False) -> Engine:
-    engine = create_engine(f"sqlite:///{path}", echo=echo, future=True)
+    # Веб-сервер обробляє запити в різних потоках, а SQLite за замовчуванням
+    # забороняє користуватися зʼєднанням не з того потоку, де його створено.
+    # Безпеку забезпечує інше: кожен запит отримує власну сесію.
+    engine = create_engine(
+        f"sqlite:///{path}",
+        echo=echo,
+        future=True,
+        connect_args={"check_same_thread": False},
+    )
 
     @event.listens_for(engine, "connect")
     def _enable_foreign_keys(connection: Any, _record: Any) -> None:

@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from typing import Any
 
@@ -273,7 +273,7 @@ def test_retry_after_seconds_wins_over_backoff() -> None:
 
 
 def test_retry_after_date_wins_over_backoff() -> None:
-    moment = datetime.now(timezone.utc) + timedelta(seconds=30)
+    moment = datetime.now(UTC) + timedelta(seconds=30)
     header = format_datetime(moment, usegmt=True)
     client, _ = client_returning(status(503, {"Retry-After": header}), ok())
     sleep = Recorder()
